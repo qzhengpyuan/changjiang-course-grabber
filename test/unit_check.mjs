@@ -31,8 +31,8 @@ function extract(name) {
 
 const WINDOWS_RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$/i;
 const APP = "cjyk-test";
-const body = ["jpegSize", "buildPdfFromJpegs", "sanitizeFileName", "runPool", "formatBytes", "verifyDownloadSize"].map(extract).join("\n");
-const factory = new Function("APP", "WINDOWS_RESERVED", `return (async () => {\n${body}\nreturn { jpegSize, buildPdfFromJpegs, sanitizeFileName, runPool, formatBytes, verifyDownloadSize };\n})();`);
+const body = ["jpegSize", "buildPdfFromJpegs", "sanitizeFileName", "buildFileStem", "buildFileName", "runPool", "formatBytes", "verifyDownloadSize"].map(extract).join("\n");
+const factory = new Function("APP", "WINDOWS_RESERVED", `return (async () => {\n${body}\nreturn { jpegSize, buildPdfFromJpegs, sanitizeFileName, buildFileStem, buildFileName, runPool, formatBytes, verifyDownloadSize };\n})();`);
 const api = await factory(APP, WINDOWS_RESERVED);
 
 // 自造最小 JPEG：jpegSize 只需要 SOI + SOF0，PDF 侧也是原样嵌入字节，
@@ -67,6 +67,11 @@ ok("sanitize: 结尾空格去掉", api.sanitizeFileName("课件   ") === "课件
 ok("sanitize: 非法字符替换", api.sanitizeFileName('a/b:c*d?e"f<g>h|i') === "a_b_c_d_e_f_g_h_i");
 ok("sanitize: 空值用 fallback", api.sanitizeFileName("   ") === "未命名");
 ok("sanitize: 长度<=120", api.sanitizeFileName("x".repeat(200)).length <= 120);
+
+ok("文件名: 课程_标题_时间戳.pdf", api.buildFileName(["肿瘤免疫", "第1讲", "20261206-2022"], ".pdf") === "肿瘤免疫_第1讲_20261206-2022.pdf", api.buildFileName(["肿瘤免疫", "第1讲", "20261206-2022"], ".pdf"));
+ok("文件名: 空段与非法字符被清理", api.buildFileName(["", 'a/b:c', "  "], ".mp4") === "a_b_c.mp4", api.buildFileName(["", 'a/b:c', "  "], ".mp4"));
+ok("文件名: 全空回退未命名", api.buildFileStem(["", null, "  "]) === "未命名");
+ok("文件名: 超长保留扩展名", (() => { const n = api.buildFileName(["x".repeat(200)], ".zip"); return n.length <= 120 && n.endsWith(".zip"); })());
 
 const seen = [];
 await api.runPool(["a", "a", "b", "a"], 2, async (item, index) => {

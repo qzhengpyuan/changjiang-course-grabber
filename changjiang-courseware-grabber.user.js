@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         长江雨课堂 课件抓取助手
 // @namespace    https://github.com/qzhengpyuan/changjiang-course-grabber
-// @version      2.10.1
+// @version      2.10.2
 // @icon         https://cdn.jsdelivr.net/gh/qzhengpyuan/changjiang-course-grabber@main/assets/icon-64.png
 // @icon64       https://cdn.jsdelivr.net/gh/qzhengpyuan/changjiang-course-grabber@main/assets/icon-128.png
 // @homepageURL  https://github.com/qzhengpyuan/changjiang-course-grabber
@@ -58,7 +58,7 @@
   const APP = "cjyk";
   const APP_NAME = "changjiang-courseware-grabber";
   // 版本号只有脚本头 @version 一个来源；GM_info 不可用时才退回字面量。
-  const FALLBACK_VERSION = "2.10.1";
+  const FALLBACK_VERSION = "2.10.2";
   const VERSION = (() => {
     try {
       const meta = typeof GM_info !== "undefined" && GM_info && GM_info.script;
@@ -310,6 +310,20 @@
     if (WINDOWS_RESERVED.test(stem)) name = `_${name}`;
     if (name.length > 120) name = name.slice(0, 120).replace(/[. ]+$/, "");
     return name || fallback;
+  }
+
+  function buildFileStem(parts) {
+    const cleaned = parts
+      .map((part) => String(part || "").trim())
+      .filter(Boolean)
+      .map((part) => sanitizeFileName(part))
+      .filter((part) => part && part !== "未命名");
+    return cleaned.join("_") || "未命名";
+  }
+
+  function buildFileName(parts, ext) {
+    const safeExt = ext.startsWith(".") ? ext : `.${ext}`;
+    return `${buildFileStem(parts).slice(0, 120 - safeExt.length)}${safeExt}`;
   }
 
   function formatBytes(bytes) {
@@ -773,36 +787,10 @@
     }, 30000);
   }
 
+  // 脚本猫 1.5.2 的 GM_download 对 blob 会丢掉 name，落盘名变成 UUID；
+  // 这里每次只下一个文件，<a download> 不会触发多文件拦截，名字也可靠。
   function triggerBlobDownload(doc, blob, filename) {
-    const url = URL.createObjectURL(blob);
-    if (typeof GM_download === "function") {
-      let fellBack = false;
-      const fallback = () => {
-        if (fellBack) return;
-        fellBack = true;
-        anchorBlobDownload(doc, url, filename);
-      };
-      try {
-        const ret = GM_download({
-          url,
-          name: filename,
-          saveAs: !!settings.saveAs,
-          onerror: () => {
-            console.warn(`[${APP}] GM_download 失败，退回 <a download>：${filename}`);
-            fallback();
-          },
-        });
-        if (ret && typeof ret.then === "function") {
-          ret.then(null, () => fallback());
-        }
-        // GM_download 是异步读取 blob 的，URL 要留久一点再回收
-        setTimeout(() => URL.revokeObjectURL(url), 10 * 60 * 1000);
-        return;
-      } catch (error) {
-        console.warn(`[${APP}] GM_download 抛错，退回 <a download>：${error.message}`);
-      }
-    }
-    anchorBlobDownload(doc, url, filename);
+    anchorBlobDownload(doc, URL.createObjectURL(blob), filename);
   }
 
   function makeUniqueFileName(filename, usedNames) {
@@ -1622,8 +1610,8 @@
   const MODE_LABEL = { pdf: "PDF", zip: "ZIP", pptx: "PPTX" };
 
   // 把已下载的幻灯片图按目标格式组装成 Blob（三种格式共用）
-  async function buildPptOutput(activity, pages, meta, mode, reporter) {
-    const title = sanitizeFileName(activity.title);
+  async function buildPptOutput(activity, pages, meta, mode, reporter, filenameStem) {
+    const title = filenameStem || sanitizeFileName(activity.title);
     if (mode === "pdf") {
       if (reporter) reporter({ stage: "生成 PDF", current: pages.length, total: pages.length, detail: `${pages.length} 页` });
       await yieldToBrowser();
@@ -1680,7 +1668,8 @@
     try {
       reporter({ stage: "读取课件详情", current: 0, total: 0, detail: activity.title });
       const { pages, meta } = await collectSlides(activity, reporter);
-      const { blob, filename } = await buildPptOutput(activity, pages, meta, mode, reporter);
+      const filenameStem = buildFileStem([await resolveCourseName(), activity.title, timestampForName()]);
+      const { blob, filename } = await buildPptOutput(activity, pages, meta, mode, reporter, filenameStem);
       triggerBlobDownload(doc, blob, filename);
       reporter({ stage: "已下载", current: pages.length, total: pages.length, detail: `${filename} ${formatBytes(blob.size)}` });
       showToast(doc, `已下载 ${filename}（${formatBytes(blob.size)}）`, "success", 4000);
@@ -1708,7 +1697,8 @@
     try {
       reporter({ stage: "读取课堂课件", current: 0, total: 0, detail: title });
       const { pages, meta } = await collectClassSlides({ id: String(activity.courseware_id) }, reporter);
-      const { blob, filename } = await buildPptOutput({ title }, pages, meta, mode, reporter);
+      const filenameStem = buildFileStem([await resolveCourseName(), title, "课堂", timestampForName()]);
+      const { blob, filename } = await buildPptOutput({ title }, pages, meta, mode, reporter, filenameStem);
       triggerBlobDownload(doc, blob, filename);
       reporter({ stage: "已下载", current: pages.length, total: pages.length, detail: `${filename} ${formatBytes(blob.size)}` });
       showToast(doc, `已下载 ${filename}（${formatBytes(blob.size)}）`, "success", 4000);
@@ -1739,7 +1729,7 @@
       const { audioUrl, durationMs } = await fetchClassReplay(String(activity.courseware_id));
       if (!audioUrl) throw new Error("这节课没有录音");
       const minutes = durationMs ? Math.round(durationMs / 60000) : 0;
-      const filename = `${sanitizeFileName(title)}_录音.mp3`;
+      const filename = buildFileName([await resolveCourseName(), title, "录音", timestampForName()], ".mp3");
       const expectedSize = await fetchTotalSize(audioUrl);
       reporter({
         stage: "下载录音",
@@ -1782,6 +1772,23 @@
     return text || `classroom_${classroomId || ""}`;
   }
 
+  let courseNameCache = "";
+
+  // 命名优先用接口里的课程名（course_name），DOM 只作兜底
+  async function resolveCourseName() {
+    if (courseNameCache) return courseNameCache;
+    let name = "";
+    try {
+      name = (await fetchClassroomMeta()).courseName;
+    } catch (error) {
+      /* 接口取不到课程名时退回页面标题 */
+    }
+    if (!name) name = currentCourseTitle();
+    if (!name || /^classroom_\d*$/.test(name)) name = "雨课堂课程";
+    courseNameCache = name;
+    return name;
+  }
+
   function timestampForName() {
     const now = new Date();
     const pad = (value) => String(value).padStart(2, "0");
@@ -1814,7 +1821,7 @@
       reporter({ stage: "解析视频直链", current: 0, total: 0, detail: "" });
       const { info, urls } = await resolveVideoUrls(activity);
       if (!urls.primary) throw new Error("没有可用清晰度");
-      const filename = `${sanitizeFileName(info.name || activity.title)}.mp4`;
+      const filename = buildFileName([await resolveCourseName(), info.name || activity.title, timestampForName()], ".mp4");
       const expectedSize = await fetchTotalSize(urls.primary);
       const sizeLabel = expectedSize ? formatBytes(expectedSize) : info.size ? `约 ${formatBytes(info.size)}` : "";
       reporter({ stage: "开始下载", current: 0, total: 0, detail: `${filename}${sizeLabel ? `（${sizeLabel}）` : ""}` });
@@ -1976,7 +1983,7 @@
       }
 
       const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
-      triggerBlobDownload(doc, blob, `直链清单_${classroomId}_${timestampName()}.txt`);
+      triggerBlobDownload(doc, blob, buildFileName([await resolveCourseName(), "直链清单", timestampForName()], ".txt"));
       showToast(doc, `直链清单已导出（视频 ${list.length} · 录音 ${audioItems.length}）`, "success");
       panel.close(4000);
     } catch (error) {
@@ -2056,7 +2063,7 @@
         if (!info.ccid) throw new Error("未取到视频 ID");
         const urls = await fetchVideoUrls(info.ccid);
         if (!urls.primary) throw new Error("没有可用直链");
-        const filename = `${sanitizeFileName(info.name || `视频_${leafId}`)}.mp4`;
+        const filename = buildFileName([await resolveCourseName(), info.name || `视频_${leafId}`, timestampForName()], ".mp4");
         const totalSize = await fetchTotalSize(urls.primary);
         showToast(doc, `开始下载 ${filename}（${totalSize ? formatBytes(totalSize) : `约 ${formatBytes(info.size)}`}）`, "info", 4000);
         await downloadVideoFile(urls.primary, filename, totalSize);
@@ -2664,6 +2671,8 @@
     const panel = createProgressPanel(doc, "批量下载");
     const reporter = createProgressReporter(null, panel);
     const used = new Set();
+    const courseName = await resolveCourseName();
+    const planStamp = timestampForName();
     const ppts = chosen.filter((item) => item.kind === "ppt");
     const classes = chosen.filter((item) => item.kind === "classppt");
     const videos = chosen.filter((item) => item.kind === "video");
@@ -2682,6 +2691,7 @@
         for (let index = 0; index < deckJobs.length; index += 1) {
           const job = deckJobs[index];
           const safeTitle = sanitizeFileName(job.title) || `课件${index + 1}`;
+          const entryBase = `${String(index + 1).padStart(2, "0")} ${safeTitle}`;
           const stage = `${job.kind === "classppt" ? "课堂" : "PPT"} ${index + 1}/${deckJobs.length}：${job.title}`;
           reporter({ stage, current: index, total: deckJobs.length, detail: "" });
           try {
@@ -2694,14 +2704,16 @@
             if (pptMode === "zip") {
               for (const page of pages) {
                 entries.push({
-                  path: `${safeTitle}/${String(page.pageIndex).padStart(3, "0")}.jpg`,
+                  path: `${entryBase}/${String(page.pageIndex).padStart(3, "0")}.jpg`,
                   data: new Uint8Array(page.buffer),
                 });
               }
             } else {
+              const ext = pptMode === "pptx" ? "pptx" : "pdf";
               const { blob } = await buildPptOutput(job, pages, meta, pptMode, null);
               entries.push({
-                path: `${safeTitle}.${pptMode === "pptx" ? "pptx" : "pdf"}`,
+                path: `${entryBase}.${ext}`,
+                name: buildFileName([courseName, job.title, planStamp], ext),
                 data: new Uint8Array(await blob.arrayBuffer()),
               });
             }
@@ -2716,15 +2728,15 @@
           const mime = pptMode === "pptx"
             ? "application/vnd.openxmlformats-officedocument.presentationml.presentation"
             : "application/pdf";
-          triggerBlobDownload(doc, new Blob([only.data], { type: mime }), only.path.split("/").pop());
+          triggerBlobDownload(doc, new Blob([only.data], { type: mime }), only.name || only.path.split("/").pop());
         } else if (entries.length) {
-          const label = pptMode === "zip" ? "图片ZIP" : pptMode.toUpperCase();
+          const label = pptMode === "zip" ? "图片" : pptMode.toUpperCase();
           reporter({ stage: "打包 PPT", current: 0, total: entries.length, detail: `${entries.length} 个文件` });
           const zipBlob = await createStoredZipBlob(entries, (current, total, detail) => {
             reporter({ stage: "打包 PPT", current, total, detail });
           });
           const filename = makeUniqueFileName(
-            `${sanitizeFileName(currentCourseTitle())}_PPT_${label}_${timestampForName()}.zip`,
+            buildFileName([courseName, "全部课件", label, planStamp], ".zip"),
             used
           );
           triggerBlobDownload(doc, zipBlob, filename);
@@ -2740,7 +2752,7 @@
           if (!info.ccid) throw new Error("未取到视频 ID");
           const urls = await fetchVideoUrls(info.ccid);
           if (!urls.primary) throw new Error("没有可用直链");
-          const filename = makeUniqueFileName(`${sanitizeFileName(info.name || item.title)}.mp4`, used);
+          const filename = makeUniqueFileName(buildFileName([courseName, info.name || item.title, planStamp], ".mp4"), used);
           const totalSize = await fetchTotalSize(urls.primary);
           const expectedSize = totalSize || 0;
           reporter({
@@ -2771,7 +2783,7 @@
         try {
           const { audioUrl, durationMs } = await fetchClassReplay(item.id);
           if (!audioUrl) throw new Error("这节课没有录音");
-          const filename = makeUniqueFileName(`${sanitizeFileName(item.title)}_录音.mp3`, used);
+          const filename = makeUniqueFileName(buildFileName([courseName, item.title, "录音", planStamp], ".mp3"), used);
           const minutes = durationMs ? Math.round(durationMs / 60000) : 0;
           reporter({ stage, current: index, total: audios.length, detail: `${filename}${minutes ? ` · 课堂 ${minutes} 分钟` : ""}` });
           await downloadVideoFile(audioUrl, filename, (await fetchTotalSize(audioUrl)) || 0, null);

@@ -78,7 +78,7 @@ GreasyFork 镜像：<https://greasyfork.org/zh-CN/scripts/606585>（同一份代
    页面顶部会出现工具栏。
 
 脚本头部已带 `@icon`／`@icon64`（长江雨课堂图标，取自站点 `static/images/logo.png`）。
-自动更新走脚本猫站内版本，脚本站显示 2.10.1 时即表示同步完成；GitHub 只作为源码仓库。
+自动更新走脚本猫站内版本，脚本站显示 2.10.2 时即表示同步完成；GitHub 只作为源码仓库。
 
 ### 权限说明
 
